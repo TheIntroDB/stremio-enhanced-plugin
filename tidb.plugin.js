@@ -820,6 +820,13 @@
 
 			const video = document.querySelector("video");
 			try {
+				// Leaving the player ends this media. The player's controls, and with them
+				// the skip button and timeline markers, go away with it, so reopening the
+				// same episode in the same video element has to start from scratch.
+				if (!String(window.location.hash).startsWith("#/player")) {
+					if (this.video || this.episodeId) this.cleanup();
+					return;
+				}
 				if (!video) return;
 				const currentUrl = window.location.href;
 				const urlChanged = currentUrl !== this._lastSeenUrl;
