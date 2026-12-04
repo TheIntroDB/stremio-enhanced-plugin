@@ -922,6 +922,12 @@
 		}
 
 		async waitForPlayerState() {
+			// Some Stremio Enhanced builds do not expose window.services. Without it the
+			// player state never arrives, and waiting for it held every check for 12 s
+			// (40 x 300 ms) before the episode id from the address was used, so segments
+			// showed up late and a lookup could land after the next episode had started.
+			const hasPlayerState = await this.evalInPage("typeof (window.services && window.services.core && window.services.core.transport && window.services.core.transport.getState) === 'function'");
+			if (!hasPlayerState) return null;
 			for (let i = 0; i < 40; i++) {
 				const state = await this.evalInPage("window.services && window.services.core && window.services.core.transport && window.services.core.transport.getState('player')");
 				if (state && state.metaItem && state.metaItem.content) return state;
