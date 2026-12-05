@@ -41,7 +41,12 @@ jobs:
       - name: Update version in plugin file
         run: |
           VERSION="${{ steps.version.outputs.version }}"
+
+          # Update plugin metadata version
           sed -i "s/^ \* @version .*/ * @version $VERSION/" tidb.plugin.js
+
+          # Update the version constant used by Aptabase analytics
+          sed -i "s/^\([[:space:]]*const PLUGIN_VERSION = \)\"[^\"]*\";/\1\"$VERSION\";/" tidb.plugin.js
 
       - name: Update manifest.json
         run: |
