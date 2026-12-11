@@ -5,7 +5,7 @@
  * @name TheIntroDB
  * @description Skip intros, recaps, credits, and previews in TV shows and movies in Stremio Enhanced using TheIntroDB API
  * @updateUrl https://raw.githubusercontent.com/TheIntroDB/stremio-enhanced-plugin/refs/heads/main/tidb.plugin.js
- * @version 1.2.2
+ * @version 1.3.0
  * @author TheIntroDB
  */
 /* jshint esversion: 11, browser: true, devel: true */
@@ -14,7 +14,7 @@
 (function() {
 	"use strict";
 
-	const PLUGIN_VERSION = "1.2.2";
+	const PLUGIN_VERSION = "1.3.0";
 	const SERVER_URL = "https://api.theintrodb.org/v4";
 	const ACTIVE_BTN_ID = "tidb-active-btn";
 	const MAX_RETRIES = 3;
