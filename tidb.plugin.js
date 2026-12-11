@@ -369,6 +369,7 @@
 			this.displayedSegmentType = null;
 			this.skipButtonTimeout = null;
 			this.overlayObserver = null;
+			this.trackObserver = null;
 			this.userApiKey = "";
 			this.apiKeyValidation = null;
 			this._validatingApiKey = false;
@@ -1135,30 +1136,39 @@
 			const thumbEl = slider.querySelector(".thumb-PiTF5") || slider.querySelector('[class*="thumb-"]');
 			const thumbLayer = thumbEl && thumbEl.parentNode;
 			const duration = this.video.duration;
+			const placeOnTrack = (highlight) => Object.assign(highlight.style, {
+				top: `${trackEl.offsetTop}px`,
+				height: `${trackEl.clientHeight}px`,
+				left: `${trackEl.offsetLeft + highlight.dataset.start * trackEl.clientWidth}px`,
+				width: `${highlight.dataset.length * trackEl.clientWidth}px`
+			});
 
 			for (const [segmentType, segmentList] of Object.entries(this.segments)) {
 				for (const segment of segmentList) {
 					const highlight = document.createElement("div");
-					const startPct = (segment.start / duration) * 100;
 					const segmentEnd = segment.end || duration;
-					const widthPct = ((segmentEnd - segment.start) / duration) * 100;
+					highlight.dataset.start = segment.start / duration;
+					highlight.dataset.length = (segmentEnd - segment.start) / duration;
 
 					highlight.className = `segment-highlight segment-${segmentType}`;
 					Object.assign(highlight.style, {
 						position: "absolute",
-						top: `${trackEl.offsetTop}px`,
-						left: `${startPct}%`,
-						width: `${widthPct}%`,
 						borderRadius: "4px",
-						height: `${trackEl.clientHeight}px`,
 						background: SEGMENT_COLORS[segmentType],
 						pointerEvents: "none",
 						zIndex: "0"
 					});
 
+					placeOnTrack(highlight);
 					slider.insertBefore(highlight, thumbLayer && slider.contains(thumbLayer) ? thumbLayer : slider.firstChild);
 				}
 			}
+
+			// The track moves and resizes with the window, so the highlights are placed again whenever it does.
+			if (this.trackObserver) this.trackObserver.disconnect();
+			this.trackObserver = new ResizeObserver(() => slider.querySelectorAll(".segment-highlight").forEach(placeOnTrack));
+			this.trackObserver.observe(trackEl);
+			this.trackObserver.observe(slider);
 		}
 
 		ensureHighlightsPresent() {
@@ -1339,6 +1349,10 @@
 			if (this.overlayObserver) {
 				this.overlayObserver.disconnect();
 				this.overlayObserver = null;
+			}
+			if (this.trackObserver) {
+				this.trackObserver.disconnect();
+				this.trackObserver = null;
 			}
 			clearTimeout(this.skipButtonTimeout);
 			this.removeActiveButton();
