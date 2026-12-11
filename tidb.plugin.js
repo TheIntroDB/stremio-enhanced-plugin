@@ -1293,7 +1293,7 @@
 				borderRadius: theme.borderRadius,
 				cursor: "pointer",
 				fontSize: theme.fontSize,
-				zIndex: 2147483647,
+				zIndex: 0,
 				display: "flex",
 				alignItems: "center",
 				gap: "8px",
@@ -1326,7 +1326,10 @@
 
 			const playerContainer = this.video && typeof this.video.closest === "function" ? this.video.closest('[class*="player-container"]') : null;
 			const mountPoint = playerContainer || document.body;
-			mountPoint.appendChild(skipBtn);
+			// Stremio's player layers stack in page order, so going in before the control bar puts the button
+			// over the video but under the controls, their menus and Stremio Enhanced's seekbar preview.
+			const controlBar = playerContainer ? playerContainer.querySelector(':scope > [class*="control-bar-layer"]') : null;
+			mountPoint.insertBefore(skipBtn, controlBar);
 
 			setTimeout(() => {
 				skipBtn.style.opacity = "1";
