@@ -76,6 +76,15 @@
 		preview: "rgba(144, 238, 144, 0.6)"
 	});
 	const HIDE_TIMEOUT = 5000;
+	const SKIP_BUTTON_POSITION = Object.freeze({
+		bottom: "130px",
+		right: "10vh"
+	});
+	// Gap between the skip button and Stremio's next-episode card when it sits above it.
+	const NEXT_CARD_GAP = 12;
+	const SKIP_BUTTON_FADE = 500;
+	// Quicker, so the button is mostly gone before the card finishes sliding in.
+	const SKIP_BUTTON_FADE_OUT_FOR_CARD = 250;
 
 	const APTABASE_APP_KEY = "A-SH-6381980594";
 	const APTABASE_HOST = "https://analytics.theintrodb.org";
@@ -370,6 +379,9 @@
 			this.skipButtonTimeout = null;
 			this.overlayObserver = null;
 			this.trackObserver = null;
+			this.nextCardObserver = null;
+			this.nextCard = null;
+			this.onWindowResize = null;
 			this.userApiKey = "";
 			this.apiKeyValidation = null;
 			this._validatingApiKey = false;
@@ -1235,6 +1247,69 @@
 				attributes: true,
 				attributeFilter: ["class"]
 			});
+
+			if (this.nextCardObserver) this.nextCardObserver.disconnect();
+			this.nextCardObserver = new MutationObserver(() => this.watchNextCard(playerContainer));
+			this.nextCardObserver.observe(playerContainer, {
+				childList: true,
+				subtree: true
+			});
+			if (!this.onWindowResize) {
+				this.onWindowResize = () => {
+					const button = document.getElementById(ACTIVE_BTN_ID);
+					if (button) this.placeSkipButton(button);
+				};
+				window.addEventListener("resize", this.onWindowResize);
+			}
+		}
+
+		// Stremio's next-episode card shows up in the same corner as the skip button.
+		// While it is there, the button moves above it so neither covers the other.
+		watchNextCard(playerContainer) {
+			const card = playerContainer.querySelector('[class*="next-video-popup-container"]');
+			if (card === this.nextCard) return;
+			this.nextCard = card;
+			// The card slides in. The button fades out as it starts and comes back above it once it has landed.
+			const sliding = card && card.getAnimations().some((animation) => animation.playState === "running");
+			if (!sliding) {
+				this.moveSkipButton();
+				return;
+			}
+			const button = document.getElementById(ACTIVE_BTN_ID);
+			if (button && button.style.opacity === "1") {
+				button.animate([{ opacity: 1 }, { opacity: 0 }], {
+					duration: SKIP_BUTTON_FADE_OUT_FOR_CARD,
+					easing: "ease-in-out",
+					fill: "forwards"
+				});
+			}
+			card.addEventListener("animationend", () => this.moveSkipButton(), { once: true });
+		}
+
+		placeSkipButton(button) {
+			if (!this.nextCard || !this.nextCard.isConnected) {
+				Object.assign(button.style, SKIP_BUTTON_POSITION);
+				return;
+			}
+			const rect = this.nextCard.getBoundingClientRect();
+			Object.assign(button.style, {
+				bottom: `${window.innerHeight - rect.top + NEXT_CARD_GAP}px`,
+				right: `${window.innerWidth - rect.right}px`
+			});
+		}
+
+		// A visible button fades in again at its new place, the same way it first appears.
+		moveSkipButton() {
+			const button = document.getElementById(ACTIVE_BTN_ID);
+			if (!button) return;
+			this.placeSkipButton(button);
+			button.getAnimations().forEach((animation) => animation.cancel());
+			if (button.style.opacity === "1") {
+				button.animate([{ opacity: 0 }, { opacity: 1 }], {
+					duration: SKIP_BUTTON_FADE,
+					easing: "ease-in-out"
+				});
+			}
 		}
 
 		removeActiveButton() {
@@ -1250,7 +1325,7 @@
 			if (isOverlayHidden) {
 				if (!button) return;
 				button.style.opacity = "0";
-				setTimeout(() => (button && button.style.opacity === "0") ? button.remove() : null, 500);
+				setTimeout(() => (button && button.style.opacity === "0") ? button.remove() : null, SKIP_BUTTON_FADE);
 				return;
 			}
 
@@ -1284,8 +1359,7 @@
 
 			Object.assign(skipBtn.style, {
 				position: "fixed",
-				bottom: "130px",
-				right: "10vh",
+				...SKIP_BUTTON_POSITION,
 				padding: theme.padding,
 				background: theme.background,
 				color: "#fff",
@@ -1298,7 +1372,7 @@
 				alignItems: "center",
 				gap: "8px",
 				opacity: "0",
-				transition: "opacity 0.5s ease-in-out, background 0.15s",
+				transition: `opacity ${SKIP_BUTTON_FADE}ms ease-in-out, background 0.15s`,
 				backdropFilter: theme.backdropFilter
 			});
 
@@ -1330,6 +1404,7 @@
 			// over the video but under the controls, their menus and Stremio Enhanced's seekbar preview.
 			const controlBar = playerContainer ? playerContainer.querySelector(':scope > [class*="control-bar-layer"]') : null;
 			mountPoint.insertBefore(skipBtn, controlBar);
+			this.placeSkipButton(skipBtn);
 
 			setTimeout(() => {
 				skipBtn.style.opacity = "1";
@@ -1357,6 +1432,15 @@
 				this.trackObserver.disconnect();
 				this.trackObserver = null;
 			}
+			if (this.nextCardObserver) {
+				this.nextCardObserver.disconnect();
+				this.nextCardObserver = null;
+			}
+			if (this.onWindowResize) {
+				window.removeEventListener("resize", this.onWindowResize);
+				this.onWindowResize = null;
+			}
+			this.nextCard = null;
 			clearTimeout(this.skipButtonTimeout);
 			this.removeActiveButton();
 			Object.assign(this, {
