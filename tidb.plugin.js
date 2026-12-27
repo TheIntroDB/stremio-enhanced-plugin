@@ -69,12 +69,40 @@
 		credits: "Skip Credits",
 		preview: "Skip Preview"
 	});
-	const SEGMENT_COLORS = Object.freeze({
-		intro: "rgba(255, 217, 0, 0.6)",
-		recap: "rgba(255, 165, 0, 0.6)",
-		credits: "rgba(100, 149, 237, 0.6)",
-		preview: "rgba(144, 238, 144, 0.6)"
+	// Segment colours for each Stremio theme. The played part of the seekbar is the theme's accent,
+	// so each set stays clear of it, and recap and intro (often back to back) never share a hue.
+	const SEGMENT_PALETTES = Object.freeze({
+		purple: { recap: "#ff7ab6", intro: "#ffd60a", credits: "#38bdf8", preview: "#4ade80" },
+		ocean: { recap: "#ff7ab6", intro: "#ffd60a", credits: "#ff9f1a", preview: "#4ade80" },
+		vulcano: { recap: "#c4a1ff", intro: "#ffd60a", credits: "#38bdf8", preview: "#4ade80" },
+		lime: { recap: "#ff6b35", intro: "#9b6bff", credits: "#3b82f6", preview: "#ec4899" },
+		christmas: { recap: "#e8475f", intro: "#22b8cf", credits: "#8b7cf6", preview: "#2fbf71" },
+		gold: { recap: "#ef4f7a", intro: "#3f9cff", credits: "#a07cf8", preview: "#2fbf71" },
+		halloween: { recap: "#a855f7", intro: "#22c55e", credits: "#2f8cff", preview: "#f0509f" },
+		valentine: { recap: "#8b5cf6", intro: "#0ea5c9", credits: "#3b6ff0", preview: "#16b981" },
+		easter: { recap: "#ec4899", intro: "#f59e0b", credits: "#8b5cf6", preview: "#fb7a3c" }
 	});
+	// Accent colour of each built-in Stremio theme, as "r,g,b".
+	const ACCENT_PALETTES = Object.freeze({
+		"123,91,245": "purple", // Blueberry, Night, Paper
+		"91,127,245": "ocean",
+		"187,61,36": "vulcano",
+		"209,246,0": "lime",
+		"255,211,138": "christmas",
+		"248,213,152": "gold", // New Year
+		"255,207,120": "gold", // Solstice
+		"255,186,104": "halloween",
+		"255,185,182": "valentine",
+		"155,232,204": "easter"
+	});
+
+	// Stremio writes the active theme's colours as CSS variables on the root element.
+	// An unknown accent (a custom theme) gets the Blueberry colours.
+	function segmentPalette() {
+		const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent-background-color");
+		const rgb = (accent.match(/\d+/g) || []).slice(0, 3).join(",");
+		return SEGMENT_PALETTES[ACCENT_PALETTES[rgb]] || SEGMENT_PALETTES.purple;
+	}
 	const HIDE_TIMEOUT = 5000;
 	const SKIP_BUTTON_POSITION = Object.freeze({
 		bottom: "130px",
@@ -1148,6 +1176,7 @@
 			const thumbEl = slider.querySelector(".thumb-PiTF5") || slider.querySelector('[class*="thumb-"]');
 			const thumbLayer = thumbEl && thumbEl.parentNode;
 			const duration = this.video.duration;
+			const colors = segmentPalette();
 			const placeOnTrack = (highlight) => Object.assign(highlight.style, {
 				top: `${trackEl.offsetTop}px`,
 				height: `${trackEl.clientHeight}px`,
@@ -1166,7 +1195,7 @@
 					Object.assign(highlight.style, {
 						position: "absolute",
 						borderRadius: "4px",
-						background: SEGMENT_COLORS[segmentType],
+						background: colors[segmentType],
 						pointerEvents: "none",
 						zIndex: "0"
 					});
