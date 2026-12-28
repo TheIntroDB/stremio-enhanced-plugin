@@ -1177,12 +1177,16 @@
 			const thumbLayer = thumbEl && thumbEl.parentNode;
 			const duration = this.video.duration;
 			const colors = segmentPalette();
-			const placeOnTrack = (highlight) => Object.assign(highlight.style, {
-				top: `${trackEl.offsetTop}px`,
-				height: `${trackEl.clientHeight}px`,
-				left: `${trackEl.offsetLeft + highlight.dataset.start * trackEl.clientWidth}px`,
-				width: `${highlight.dataset.length * trackEl.clientWidth}px`
-			});
+			// offsetTop and clientHeight are whole pixels, but the track rarely is
+			const placeOnTrack = (highlight) => {
+				const track = trackEl.getBoundingClientRect(), box = slider.getBoundingClientRect();
+				Object.assign(highlight.style, {
+					top: `${track.top - box.top}px`,
+					height: `${track.height}px`,
+					left: `${track.left - box.left + highlight.dataset.start * track.width}px`,
+					width: `${highlight.dataset.length * track.width}px`
+				});
+			};
 
 			for (const [segmentType, segmentList] of Object.entries(this.segments)) {
 				for (const segment of segmentList) {
