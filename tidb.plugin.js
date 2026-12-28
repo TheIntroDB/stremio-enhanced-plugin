@@ -31,6 +31,7 @@
 	const TIDB_API_KEY_SETTING = "tidb_api_key";
 	const ANALYTICS_SETTING = "anonymous_usage_reporting";
 	const THEME_SETTING = "tidb_theme";
+	const SEGMENT_COLOR_THEME_SETTING = "theme_segment_colors";
 	const TIDB_USER_AGENT = "TheIntroDB Stremio Enhanced Plugin";
 
 	const THEMES = {
@@ -68,6 +69,14 @@
 		recap: "Skip Recap",
 		credits: "Skip Credits",
 		preview: "Skip Preview"
+	});
+	// The colours every theme gets when "Theme segment colours" is off. They are the
+	// plugin's original set, kept for viewers who want the same highlights everywhere.
+	const DEFAULT_SEGMENT_COLORS = Object.freeze({
+		intro: "rgba(255, 217, 0, 0.6)",
+		recap: "rgba(255, 165, 0, 0.6)",
+		credits: "rgba(100, 149, 237, 0.6)",
+		preview: "rgba(144, 238, 144, 0.6)"
 	});
 	// Segment colours for each Stremio theme. The played part of the seekbar is the theme's accent,
 	// so each set stays clear of it, and recap and intro (often back to back) never share a hue.
@@ -415,6 +424,7 @@
 			this._validatingApiKey = false;
 			this.analyticsEnabled = true;
 			this.theme = "glass";
+			this.themeSegmentColors = true;
 			this.segmentButtonVisibility = Object.fromEntries(SEGMENT_TYPES.map((type) => [type, true]));
 			this.onTimeUpdate = null;
 			this.onSeekedHandler = null;
@@ -487,6 +497,14 @@
 				}
 
 				schema.push({
+					key: SEGMENT_COLOR_THEME_SETTING,
+					type: "toggle",
+					label: "Theme segment colours",
+					description: "Colour the seekbar highlights to suit your Stremio theme. Turn off to use the same yellow, orange, blue and green for every theme.",
+					defaultValue: true
+				});
+
+				schema.push({
 					key: ANALYTICS_SETTING,
 					type: "toggle",
 					label: "Anonymous usage reporting",
@@ -502,6 +520,11 @@
 						const newKey = normalizeApiKey(newSettings && newSettings[TIDB_API_KEY_SETTING]);
 						this.userApiKey = newKey;
 						this.apiKeyValidation = null;
+						// Recolour the seekbar now, so the toggle takes effect on the title already open.
+						if (newSettings && Object.prototype.hasOwnProperty.call(newSettings, SEGMENT_COLOR_THEME_SETTING)) {
+							this.themeSegmentColors = normalizeToggleValue(newSettings[SEGMENT_COLOR_THEME_SETTING]);
+							this.highlightRangeOnBar();
+						}
 						if (!newKey) return;
 						this.validateApiKey().then((result) => {
 							this.reportApiKeyValidation(result, true);
@@ -526,6 +549,7 @@
 			this.theme = (await StremioEnhancedAPI.getSetting(THEME_SETTING)) || "default";
 			this.userApiKey = normalizeApiKey(await StremioEnhancedAPI.getSetting(TIDB_API_KEY_SETTING));
 			this.analyticsEnabled = normalizeToggleValue(await StremioEnhancedAPI.getSetting(ANALYTICS_SETTING));
+			this.themeSegmentColors = normalizeToggleValue(await StremioEnhancedAPI.getSetting(SEGMENT_COLOR_THEME_SETTING));
 			if (this.analyticsEnabled) initAnalyticsOnce();
 
 			const visibility = {};
@@ -1176,7 +1200,7 @@
 			const thumbEl = slider.querySelector(".thumb-PiTF5") || slider.querySelector('[class*="thumb-"]');
 			const thumbLayer = thumbEl && thumbEl.parentNode;
 			const duration = this.video.duration;
-			const colors = segmentPalette();
+			const colors = this.themeSegmentColors ? segmentPalette() : DEFAULT_SEGMENT_COLORS;
 			// offsetTop and clientHeight are whole pixels, but the track rarely is
 			const placeOnTrack = (highlight) => {
 				const track = trackEl.getBoundingClientRect(), box = slider.getBoundingClientRect();
