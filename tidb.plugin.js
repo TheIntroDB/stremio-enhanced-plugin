@@ -439,6 +439,9 @@
 			this._lastFetchedDurationMs = null;
 			this._checkTimer = null;
 			this._observer = null;
+			// Where the settings callback finds the instance the player is actually running. Set here,
+			// before the constructor returns, so it is already right when a save arrives early.
+			window.__tidbActivePlugin = this;
 			this.init();
 		}
 
@@ -517,17 +520,20 @@
 
 				if (typeof StremioEnhancedAPI.onSettingsSaved === "function") {
 					StremioEnhancedAPI.onSettingsSaved((newSettings) => {
+						// The schema is registered once, so after Stremio Enhanced re-runs this script this
+						// callback still belongs to the instance it replaced. Act on whichever one is live.
+						const plugin = window.__tidbActivePlugin || this;
 						const newKey = normalizeApiKey(newSettings && newSettings[TIDB_API_KEY_SETTING]);
-						this.userApiKey = newKey;
-						this.apiKeyValidation = null;
+						plugin.userApiKey = newKey;
+						plugin.apiKeyValidation = null;
 						// Recolour the seekbar now, so the toggle takes effect on the title already open.
 						if (newSettings && Object.prototype.hasOwnProperty.call(newSettings, SEGMENT_COLOR_THEME_SETTING)) {
-							this.themeSegmentColors = normalizeToggleValue(newSettings[SEGMENT_COLOR_THEME_SETTING]);
-							this.highlightRangeOnBar();
+							plugin.themeSegmentColors = normalizeToggleValue(newSettings[SEGMENT_COLOR_THEME_SETTING]);
+							plugin.highlightRangeOnBar();
 						}
 						if (!newKey) return;
-						this.validateApiKey().then((result) => {
-							this.reportApiKeyValidation(result, true);
+						plugin.validateApiKey().then((result) => {
+							plugin.reportApiKeyValidation(result, true);
 						});
 					});
 				}
