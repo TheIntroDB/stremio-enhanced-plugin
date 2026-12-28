@@ -31,6 +31,7 @@
 	const TIDB_API_KEY_SETTING = "tidb_api_key";
 	const ANALYTICS_SETTING = "anonymous_usage_reporting";
 	const THEME_SETTING = "tidb_theme";
+	const SEGMENT_COLOR_THEME_SETTING = "theme_segment_colors";
 	const TIDB_USER_AGENT = "TheIntroDB Stremio Enhanced Plugin";
 
 	const THEMES = {
@@ -69,12 +70,48 @@
 		credits: "Skip Credits",
 		preview: "Skip Preview"
 	});
-	const SEGMENT_COLORS = Object.freeze({
+	// The colours every theme gets when "Theme segment colours" is off. They are the
+	// plugin's original set, kept for viewers who want the same highlights everywhere.
+	const DEFAULT_SEGMENT_COLORS = Object.freeze({
 		intro: "rgba(255, 217, 0, 0.6)",
 		recap: "rgba(255, 165, 0, 0.6)",
 		credits: "rgba(100, 149, 237, 0.6)",
 		preview: "rgba(144, 238, 144, 0.6)"
 	});
+	// Segment colours for each Stremio theme. The played part of the seekbar is the theme's accent,
+	// so each set stays clear of it, and recap and intro (often back to back) never share a hue.
+	const SEGMENT_PALETTES = Object.freeze({
+		purple: { recap: "#ff7ab6", intro: "#ffd60a", credits: "#38bdf8", preview: "#4ade80" },
+		ocean: { recap: "#ff7ab6", intro: "#ffd60a", credits: "#ff9f1a", preview: "#4ade80" },
+		vulcano: { recap: "#c4a1ff", intro: "#ffd60a", credits: "#38bdf8", preview: "#4ade80" },
+		lime: { recap: "#ff6b35", intro: "#9b6bff", credits: "#3b82f6", preview: "#ec4899" },
+		christmas: { recap: "#e8475f", intro: "#22b8cf", credits: "#8b7cf6", preview: "#2fbf71" },
+		gold: { recap: "#ef4f7a", intro: "#3f9cff", credits: "#a07cf8", preview: "#2fbf71" },
+		halloween: { recap: "#a855f7", intro: "#22c55e", credits: "#2f8cff", preview: "#f0509f" },
+		valentine: { recap: "#8b5cf6", intro: "#0ea5c9", credits: "#3b6ff0", preview: "#16b981" },
+		easter: { recap: "#ec4899", intro: "#f59e0b", credits: "#8b5cf6", preview: "#fb7a3c" }
+	});
+	// Accent colour of each built-in Stremio theme, as "r,g,b".
+	const ACCENT_PALETTES = Object.freeze({
+		"123,91,245": "purple", // Blueberry, Night, Paper
+		"91,127,245": "ocean",
+		"187,61,36": "vulcano",
+		"209,246,0": "lime",
+		"255,211,138": "christmas",
+		"248,213,152": "gold", // New Year
+		"255,207,120": "gold", // Solstice
+		"255,186,104": "halloween",
+		"255,185,182": "valentine",
+		"155,232,204": "easter"
+	});
+
+	// Stremio writes the active theme's colours as CSS variables on the root element.
+	// An unknown accent (a custom theme) gets the Blueberry colours.
+	function segmentPalette() {
+		const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent-background-color");
+		const rgb = (accent.match(/\d+/g) || []).slice(0, 3).join(",");
+		return SEGMENT_PALETTES[ACCENT_PALETTES[rgb]] || SEGMENT_PALETTES.purple;
+	}
 	const HIDE_TIMEOUT = 5000;
 	const SKIP_BUTTON_POSITION = Object.freeze({
 		bottom: "130px",
@@ -387,6 +424,7 @@
 			this._validatingApiKey = false;
 			this.analyticsEnabled = true;
 			this.theme = "glass";
+			this.themeSegmentColors = true;
 			this.segmentButtonVisibility = Object.fromEntries(SEGMENT_TYPES.map((type) => [type, true]));
 			this.onTimeUpdate = null;
 			this.onSeekedHandler = null;
@@ -401,6 +439,9 @@
 			this._lastFetchedDurationMs = null;
 			this._checkTimer = null;
 			this._observer = null;
+			// Where the settings callback finds the instance the player is actually running. Set here,
+			// before the constructor returns, so it is already right when a save arrives early.
+			window.__tidbActivePlugin = this;
 			this.init();
 		}
 
@@ -459,6 +500,14 @@
 				}
 
 				schema.push({
+					key: SEGMENT_COLOR_THEME_SETTING,
+					type: "toggle",
+					label: "Theme segment colours",
+					description: "Colour the seekbar highlights to suit your Stremio theme. Turn off to use the same yellow, orange, blue and green for every theme.",
+					defaultValue: true
+				});
+
+				schema.push({
 					key: ANALYTICS_SETTING,
 					type: "toggle",
 					label: "Anonymous usage reporting",
@@ -471,12 +520,20 @@
 
 				if (typeof StremioEnhancedAPI.onSettingsSaved === "function") {
 					StremioEnhancedAPI.onSettingsSaved((newSettings) => {
+						// The schema is registered once, so after Stremio Enhanced re-runs this script this
+						// callback still belongs to the instance it replaced. Act on whichever one is live.
+						const plugin = window.__tidbActivePlugin || this;
 						const newKey = normalizeApiKey(newSettings && newSettings[TIDB_API_KEY_SETTING]);
-						this.userApiKey = newKey;
-						this.apiKeyValidation = null;
+						plugin.userApiKey = newKey;
+						plugin.apiKeyValidation = null;
+						// Recolour the seekbar now, so the toggle takes effect on the title already open.
+						if (newSettings && Object.prototype.hasOwnProperty.call(newSettings, SEGMENT_COLOR_THEME_SETTING)) {
+							plugin.themeSegmentColors = normalizeToggleValue(newSettings[SEGMENT_COLOR_THEME_SETTING]);
+							plugin.highlightRangeOnBar();
+						}
 						if (!newKey) return;
-						this.validateApiKey().then((result) => {
-							this.reportApiKeyValidation(result, true);
+						plugin.validateApiKey().then((result) => {
+							plugin.reportApiKeyValidation(result, true);
 						});
 					});
 				}
@@ -498,6 +555,7 @@
 			this.theme = (await StremioEnhancedAPI.getSetting(THEME_SETTING)) || "default";
 			this.userApiKey = normalizeApiKey(await StremioEnhancedAPI.getSetting(TIDB_API_KEY_SETTING));
 			this.analyticsEnabled = normalizeToggleValue(await StremioEnhancedAPI.getSetting(ANALYTICS_SETTING));
+			this.themeSegmentColors = normalizeToggleValue(await StremioEnhancedAPI.getSetting(SEGMENT_COLOR_THEME_SETTING));
 			if (this.analyticsEnabled) initAnalyticsOnce();
 
 			const visibility = {};
@@ -1148,6 +1206,7 @@
 			const thumbEl = slider.querySelector(".thumb-PiTF5") || slider.querySelector('[class*="thumb-"]');
 			const thumbLayer = thumbEl && thumbEl.parentNode;
 			const duration = this.video.duration;
+			const colors = this.themeSegmentColors ? segmentPalette() : DEFAULT_SEGMENT_COLORS;
 			// offsetTop and clientHeight are whole pixels, but the track rarely is
 			const placeOnTrack = (highlight) => {
 				const track = trackEl.getBoundingClientRect(), box = slider.getBoundingClientRect();
@@ -1170,7 +1229,7 @@
 					Object.assign(highlight.style, {
 						position: "absolute",
 						borderRadius: "4px",
-						background: SEGMENT_COLORS[segmentType],
+						background: colors[segmentType],
 						pointerEvents: "none",
 						zIndex: "0"
 					});
