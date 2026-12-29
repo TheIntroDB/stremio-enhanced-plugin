@@ -582,6 +582,9 @@
 			this.onLoadedMetadataHandler = null;
 			this.settingsReady = this.initializeSettings();
 			this._checkingPlayback = false;
+			// Names the playback a lookup belongs to: bumped by every new lookup and by every
+			// clean-up, so a response that lands after the viewer moved on is recognisable.
+			this._playbackToken = 0;
 			this._lastSeenUrl = null;
 			this._lastStateContext = null;
 			this._lastStateCheckAt = 0;
@@ -1182,30 +1185,45 @@
 			});
 		}
 
+		// A lookup carries what is needed to tell whether it still belongs to the playback on
+		// screen: the token it took, plus the route and element source it saw when it started.
+		// Nothing can bump the token while the lookup holds `_checkingPlayback`, since playback
+		// checks return early meanwhile -- so those two readings are what witness a title change
+		// during its waits, and the token covers everything else (clean-up, a newer lookup).
+		startLookup(video) {
+			return {
+				token: ++this._playbackToken,
+				url: window.location.href,
+				source: this.getVideoSource(video)
+			};
+		}
+
+		// A source that is still loading reads empty, and an empty reading on either side is not
+		// a change; a source that was set and is now gone means the element was reset.
+		lookupIsCurrent(lookup, label) {
+			const moved = lookup.token !== this._playbackToken ||
+				Boolean(lookup.url && window.location.href !== lookup.url) ||
+				Boolean(lookup.source && this.video && this.getVideoSource(this.video) !== lookup.source) ||
+				Boolean(lookup.source && !this.video);
+			if (!moved) return true;
+			console.log(`[TheIntroDB] Dropping ${label}: the playback changed while it was in flight`);
+			return false;
+		}
+
 		async fetchData() {
 			const video = this.video;
 			const episodeId = this.episodeId;
 			if (!video || !episodeId) {
 				return null;
 			}
+			// Taken after the guards above: a lookup started later supersedes this one, which
+			// is what keeps two overlapping lookups from fighting over `this.segments`.
+			const lookup = this.startLookup(video);
 
 			const target = parseEpisodeTarget(episodeId);
 			const discovered = this.mediaIdentities && this.mediaIdentities.length ? this.mediaIdentities : collectMediaIdentities({ id: target.metaId });
-			// The expansion is a round trip to Kitsu, and the playback checks that would notice
-			// a title change are blocked while this runs -- so the page itself has to witness
-			// it: the route and the element's source, as the check that got us here saw them.
-			// A source that is still loading reads as null, so an empty reading on either side
-			// is not a change.
-			const urlBefore = this._lastSeenUrl;
-			const sourceBefore = this.getVideoSource(video);
 			const identities = await expandAnimeIdentities(discovered, target);
-			const sourceAfter = this.getVideoSource(video);
-			const navigated = Boolean(urlBefore && window.location.href !== urlBefore) ||
-				Boolean(sourceBefore && sourceBefore !== sourceAfter);
-			if (navigated) {
-				console.log(`[TheIntroDB] Dropping ${episodeId} identities: playback moved on during the lookup`);
-				return null;
-			}
+			if (!this.lookupIsCurrent(lookup, `${episodeId} identities`)) return null;
 			const durationMs = getVideoDurationMs(video);
 			this._lastFetchedDurationMs = durationMs;
 			if (identities.length === 0) {
@@ -1215,7 +1233,9 @@
 			}
 
 			for (const identity of identities) {
-				const outcome = await this.fetchIdentity(episodeId, identity, target, durationMs);
+				// A stale loop must not spend the remaining identities on a title that is gone.
+				if (!this.lookupIsCurrent(lookup, `${episodeId} lookup`)) return null;
+				const outcome = await this.fetchIdentity(episodeId, identity, target, durationMs, lookup);
 				if (outcome !== "next") {
 					return null;
 				}
@@ -1227,10 +1247,15 @@
 
 		// Asks /media for one identity. Returns "loaded" once segment data has been
 		// applied, "next" when this identity resolved to nothing and the next one should
-		// be tried, and "stop" when the lookup cannot succeed at all — a rate limit or an
-		// API that is not answering, where another identity would fail the same way.
-		async fetchIdentity(episodeId, identity, target, durationMs) {
+		// be tried, "stop" when the lookup cannot succeed at all — a rate limit or an
+		// API that is not answering, where another identity would fail the same way — and
+		// "stale" when the playback moved on while the request was out, where nothing at
+		// all should happen next.
+		async fetchIdentity(episodeId, identity, target, durationMs, lookup) {
 			for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+				// Checked at the top of every attempt, so a rate-limit or server-error wait
+				// does not come back to life for a playback that has ended.
+				if (!this.lookupIsCurrent(lookup, `${episodeId} request`)) return "stale";
 				console.log(`[TheIntroDB] Fetching /media for ${episodeId} as ${identity.param}=${identity.value} (attempt ${attempt})`);
 
 				try {
@@ -1331,6 +1356,10 @@
 						// timings describe.
 						console.log(`[TheIntroDB] ${identity.param}=${identity.value} resolved to tvdb_id=${body.tvdb_id}${body.season != null ? ` S${body.season}E${body.episode}` : ""}`);
 					}
+					// The body arrives after the request; the viewer may have moved on since. Nothing
+					// of this lookup -- segments, highlights, timeupdate hooks, analytics -- should
+					// reach the player for a title that is no longer on screen.
+					if (!this.lookupIsCurrent(lookup, `${episodeId} segments`)) return "stale";
 					this.applyMediaResponse(body, episodeId);
 					return "loaded";
 				} catch (err) {
@@ -1667,6 +1696,8 @@
 		}
 
 		cleanup() {
+			// Anything still in flight was started for the media being dropped.
+			this._playbackToken++;
 			console.log("[TheIntroDB] Cleaning up previous media...");
 
 			if (this.video) {
