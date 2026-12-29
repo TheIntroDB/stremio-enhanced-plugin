@@ -1191,13 +1191,19 @@
 
 			const target = parseEpisodeTarget(episodeId);
 			const discovered = this.mediaIdentities && this.mediaIdentities.length ? this.mediaIdentities : collectMediaIdentities({ id: target.metaId });
-			const sourceBefore = video.currentSrc || video.src;
+			// The expansion is a round trip to Kitsu, and the playback checks that would notice
+			// a title change are blocked while this runs -- so the page itself has to witness
+			// it: the route and the element's source, as the check that got us here saw them.
+			// A source that is still loading reads as null, so an empty reading on either side
+			// is not a change.
+			const urlBefore = this._lastSeenUrl;
+			const sourceBefore = this.getVideoSource(video);
 			const identities = await expandAnimeIdentities(discovered, target);
-			// The expansion is a round trip to Kitsu, and the playback checks that would
-			// notice a title change are blocked while this runs -- so the element is the only
-			// witness. If it now plays another source, this lookup is for something gone.
-			if ((video.currentSrc || video.src) !== sourceBefore) {
-				console.log(`[TheIntroDB] Dropping ${episodeId} identities: the video source changed during the lookup`);
+			const sourceAfter = this.getVideoSource(video);
+			const navigated = Boolean(urlBefore && window.location.href !== urlBefore) ||
+				Boolean(sourceBefore && sourceBefore !== sourceAfter);
+			if (navigated) {
+				console.log(`[TheIntroDB] Dropping ${episodeId} identities: playback moved on during the lookup`);
 				return null;
 			}
 			const durationMs = getVideoDurationMs(video);
