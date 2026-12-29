@@ -442,15 +442,23 @@
 	// is not cached, so a blip is retried on the next episode.
 	const KITSU_CACHE_LIMIT = 50;
 	const kitsuIdentityCache = new Map();
+	// A pending request must not hold the playback check open: its caller keeps
+	// `_checkingPlayback` set until it returns, so one stalled lookup would stop every
+	// later check -- for every title -- until the page reloads. Kitsu answers this
+	// endpoint well inside a second, so a lookup that outlives this is a failure.
+	const KITSU_TIMEOUT_MS = 12000;
 
 	async function kitsuAnimeIdentities(kitsuId) {
 		const cached = kitsuIdentityCache.get(kitsuId);
 		if (cached) return cached;
 
 		const identities = [];
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), KITSU_TIMEOUT_MS);
 		try {
 			const res = await fetch(`${KITSU_API}/anime/${encodeURIComponent(kitsuId)}/mappings?page[limit]=20`, {
-				headers: { Accept: "application/vnd.api+json" }
+				headers: { Accept: "application/vnd.api+json" },
+				signal: controller.signal
 			});
 			if (!res.ok) {
 				console.warn(`[TheIntroDB] Kitsu mapping lookup for kitsu:${kitsuId} failed: ${res.status}`);
@@ -482,8 +490,11 @@
 			kitsuIdentityCache.set(kitsuId, identities);
 			console.log(`[TheIntroDB] Kitsu entry ${kitsuId} maps to ${identities.map((identity) => `${identity.param}=${identity.value}`).join(", ")}`);
 		} catch (err) {
-			console.warn(`[TheIntroDB] Kitsu mapping lookup for kitsu:${kitsuId} failed:`, err);
+			const reason = err && err.name === "AbortError" ? `no answer in ${KITSU_TIMEOUT_MS / 1000}s` : err;
+			console.warn(`[TheIntroDB] Kitsu mapping lookup for kitsu:${kitsuId} failed:`, reason);
 			return [];
+		} finally {
+			clearTimeout(timer);
 		}
 
 		return identities;
@@ -1180,7 +1191,15 @@
 
 			const target = parseEpisodeTarget(episodeId);
 			const discovered = this.mediaIdentities && this.mediaIdentities.length ? this.mediaIdentities : collectMediaIdentities({ id: target.metaId });
+			const sourceBefore = video.currentSrc || video.src;
 			const identities = await expandAnimeIdentities(discovered, target);
+			// The expansion is a round trip to Kitsu, and the playback checks that would
+			// notice a title change are blocked while this runs -- so the element is the only
+			// witness. If it now plays another source, this lookup is for something gone.
+			if ((video.currentSrc || video.src) !== sourceBefore) {
+				console.log(`[TheIntroDB] Dropping ${episodeId} identities: the video source changed during the lookup`);
+				return null;
+			}
 			const durationMs = getVideoDurationMs(video);
 			this._lastFetchedDurationMs = durationMs;
 			if (identities.length === 0) {
@@ -1264,11 +1283,11 @@
 						// "nobody has timed this episode".
 						console.log(`[TheIntroDB] No skip data for ${episodeId} via ${identity.param} (${res.status}${code ? " " + code : ""})`);
 						// `anime_not_mapped` is the only miss another id space can answer: it says
-						// this one id is absent from the mapping, while every other code describes
-						// the entry itself (no such episode, combined, or nobody has timed it). The
-						// remaining anime ids name the same TVDB row, so asking them again would
-						// only spend two more requests on the same empty answer.
-						if (ANIME_ID_PARAMS.has(identity.param) && code && code !== "anime_not_mapped") return "stop";
+						// this one id is absent from the mapping, while every other answer describes
+						// the entry itself (no such episode, combined, nobody has timed it, or an
+						// empty 204). The remaining anime ids name the same TVDB row, so asking them
+						// again would only spend two more requests on the same empty answer.
+						if (ANIME_ID_PARAMS.has(identity.param) && code !== "anime_not_mapped") return "stop";
 						return "next";
 					}
 
