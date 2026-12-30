@@ -1059,6 +1059,9 @@
 				const sourceChanged = Boolean(currentVideoSource && currentVideoSource !== this._lastVideoSource);
 				this._lastSeenUrl = currentUrl;
 				this._lastVideoSource = currentVideoSource;
+				// Read before the awaits below, so a navigation during them cannot pass for this
+				// episode's own route.
+				const witness = { url: currentUrl, source: currentVideoSource };
 
 				const context = await this.resolvePlaybackContext(urlChanged, sourceChanged);
 				const nextEpisodeId = context && context.episodeId ? context.episodeId : null;
@@ -1068,7 +1071,7 @@
 				if (!episodeChanged && !videoChanged) {
 					const durationMs = getVideoDurationMs(video);
 					if (durationMs != null && durationMs !== this._lastFetchedDurationMs) {
-						await this.fetchData();
+						await this.fetchData(witness);
 					}
 					return;
 				}
@@ -1087,7 +1090,7 @@
 				await this.loadSettings();
 
 				console.log(`[TheIntroDB] \nEpisode ID: ${this.episodeId}, \nTitle: ${this.title || "Unknown Title"}`);
-				await this.fetchData();
+				await this.fetchData(witness);
 			} finally {
 				this._checkingPlayback = false;
 			}
@@ -1190,12 +1193,15 @@
 		// Nothing can bump the token while the lookup holds `_checkingPlayback`, since playback
 		// checks return early meanwhile -- so those two readings are what witness a title change
 		// during its waits, and the token covers everything else (clean-up, a newer lookup).
-		startLookup(video) {
+		// `witness` is the pair checkPlaybackChange read *before* it awaited the player context and
+		// the settings: read live here instead, and a title change during those waits would lend
+		// this episode the new route, which the guard would then accept.
+		startLookup(video, witness = null) {
 			return {
 				token: ++this._playbackToken,
 				video,
-				url: window.location.href,
-				source: this.getVideoSource(video)
+				url: witness ? witness.url : window.location.href,
+				source: witness ? witness.source : this.getVideoSource(video)
 			};
 		}
 
@@ -1206,7 +1212,10 @@
 				console.log(`[TheIntroDB] Dropping ${label}: a newer lookup or a clean-up replaced it`);
 				return false;
 			}
-			const video = this.video;
+			// The live element, not `this.video`: that one is only replaced by a later playback
+			// check, which bumps the token first, so comparing it here would never see the player
+			// swap its element for an identical source.
+			const video = document.querySelector("video");
 			// The element itself too: a swap can leave the source string identical.
 			const moved = video !== lookup.video ||
 				Boolean(lookup.url && window.location.href !== lookup.url) ||
@@ -1219,7 +1228,7 @@
 			return false;
 		}
 
-		async fetchData() {
+		async fetchData(witness = null) {
 			const video = this.video;
 			const episodeId = this.episodeId;
 			if (!video || !episodeId) {
@@ -1227,7 +1236,7 @@
 			}
 			// Taken after the guards above: a lookup started later supersedes this one, which
 			// is what keeps two overlapping lookups from fighting over `this.segments`.
-			const lookup = this.startLookup(video);
+			const lookup = this.startLookup(video, witness);
 
 			const target = parseEpisodeTarget(episodeId);
 			const discovered = this.mediaIdentities && this.mediaIdentities.length ? this.mediaIdentities : collectMediaIdentities({ id: target.metaId });
