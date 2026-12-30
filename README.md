@@ -52,9 +52,6 @@ other series.
 * One Kitsu request per anime per reload (its mappings are cached); a lookup that fails is retried on
   the next episode.
 
-This needs an API that accepts anime ids (`/v4`, 4.1.0 or later). Against an older API the anime
-lookup finds nothing, and IMDb- or TVDB-keyed titles keep working.
-
 ---
 
 ## Contrubution:
