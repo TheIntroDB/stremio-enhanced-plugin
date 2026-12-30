@@ -1193,19 +1193,28 @@
 		startLookup(video) {
 			return {
 				token: ++this._playbackToken,
+				video,
 				url: window.location.href,
 				source: this.getVideoSource(video)
 			};
 		}
 
-		// A source that is still loading reads empty, and an empty reading on either side is not
-		// a change; a source that was set and is now gone means the element was reset.
+		// A source that is still loading reads empty, and an empty reading at the start is not a
+		// change; a source that was set and is now gone means the element was reset.
 		lookupIsCurrent(lookup, label) {
-			const moved = lookup.token !== this._playbackToken ||
+			if (lookup.token !== this._playbackToken) {
+				console.log(`[TheIntroDB] Dropping ${label}: a newer lookup or a clean-up replaced it`);
+				return false;
+			}
+			const video = this.video;
+			// The element itself too: a swap can leave the source string identical.
+			const moved = video !== lookup.video ||
 				Boolean(lookup.url && window.location.href !== lookup.url) ||
-				Boolean(lookup.source && this.video && this.getVideoSource(this.video) !== lookup.source) ||
-				Boolean(lookup.source && !this.video);
+				Boolean(lookup.source && (video ? this.getVideoSource(video) : null) !== lookup.source);
 			if (!moved) return true;
+			// The same episode may still be playing on another stream, so clear the duration the
+			// next check compares against and let it look the segments up again.
+			this._lastFetchedDurationMs = null;
 			console.log(`[TheIntroDB] Dropping ${label}: the playback changed while it was in flight`);
 			return false;
 		}
@@ -1241,6 +1250,11 @@
 				}
 			}
 
+			// Every identity answered "nothing, and nothing better to try": clear what was
+			// shown for this episode. Checked again here because the last answer may have
+			// arrived after a newer lookup installed its own segments, which a reset here
+			// would wipe.
+			if (!this.lookupIsCurrent(lookup, `${episodeId} segments`)) return null;
 			this.segments = emptySegments();
 			return null;
 		}
