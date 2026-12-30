@@ -33,6 +33,24 @@
 	const THEME_SETTING = "tidb_theme";
 	const SEGMENT_COLOR_THEME_SETTING = "theme_segment_colors";
 	const TIDB_USER_AGENT = "TheIntroDB Stremio Enhanced Plugin";
+	// Stremio's anime catalogs identify a title by its Kitsu id ("kitsu:46474"), which
+	// is not an id space /media takes. Kitsu publishes its own mappings to the three
+	// that it does, so one lookup turns a Kitsu meta into something the API resolves.
+	// The order is the measured coverage: over 47 entries MAL was mapped on all of
+	// them, AniList on 46 and AniDB on 42.
+	const KITSU_API = "https://kitsu.io/api/edge";
+	const KITSU_ANIME_SITES = Object.freeze({
+		"myanimelist/anime": "mal_id",
+		"anilist/anime": "anilist_id",
+		"anidb": "anidb_id"
+	});
+	const KITSU_ANIME_ORDER = ["mal_id", "anilist_id", "anidb_id"];
+	// The anime id spaces are alternatives to tvdb_id/tmdb_id/imdb_id rather than
+	// companions: one id space per request, `season` is refused beside one (the mapping
+	// resolves to TVDB official order already), and `episode` is 1-based in the entry's
+	// own order. An anime film is sent with neither season nor episode.
+	const ANIME_ID_PARAMS = new Set(KITSU_ANIME_ORDER);
+	const KITSU_ID_PARAM = "kitsu_id";
 
 	const THEMES = {
 		default: {
@@ -324,6 +342,18 @@
 		return `${Math.round(seconds)}s`;
 	}
 
+	// The API's machine-readable reason — "anime_not_mapped", "anime_episode_combined" —
+	// which is what separates "nobody has data for this" from "this address cannot be
+	// answered". A 204 or a proxy's HTML page leaves nothing to read.
+	async function responseCode(res) {
+		try {
+			const body = await res.json();
+			return body && typeof body.code === "string" ? body.code : null;
+		} catch (_) {
+			return null;
+		}
+	}
+
 	function imdbIdentity(value) {
 		const match = String(value).match(/tt\d+/i);
 		return match ? { param: "imdb_id", value: match[0] } : null;
@@ -347,19 +377,33 @@
 
 		const prefixed = value.match(/^([A-Za-z]+):(.+)$/);
 		const prefix = prefixed ? prefixed[1].toLowerCase() : null;
-		const provider = prefix === "series" || prefix === "movie" ? null : prefix;
+		// "series:" and "movie:" name the content type rather than a provider, so strip
+		// them and read the id again — what is behind them can carry its own provider
+		// prefix ("series:kitsu:46474"), not just a bare IMDb id.
+		if (prefix === "series" || prefix === "movie") return normalizeMediaIdentity(param, prefixed[2]);
+		const provider = prefix;
 		const rest = (prefixed ? prefixed[2] : value).trim();
 		if (!rest) return null;
 
 		if (provider === "imdb") return imdbIdentity(rest);
 		if (provider === "tvdb") return numericIdentity("tvdb_id", rest);
 		if (provider === "tmdb") return numericIdentity("tmdb_id", rest);
+		// An anime catalog's id. A Kitsu id is resolved to one of the anime id spaces
+		// the API accepts further down, in fetchData, because that costs a request.
+		if (provider === "kitsu") return numericIdentity(KITSU_ID_PARAM, rest);
+		if (provider === "anilist") return numericIdentity("anilist_id", rest);
+		if (provider === "mal" || provider === "myanimelist") return numericIdentity("mal_id", rest);
+		if (provider === "anidb") return numericIdentity("anidb_id", rest);
 		if (provider !== null) return null;
 
 		// No provider prefix: the pinned parameter decides, and "tt..." is IMDb either way.
+		// A pinned anime parameter only ever takes a number, so a bare digit string stays
+		// a TMDB id unless a caller said otherwise.
 		if (param === "imdb_id" || /^tt\d/i.test(rest)) return imdbIdentity(rest);
 		if (param === "tvdb_id") return numericIdentity("tvdb_id", rest);
 		if (param === "tmdb_id") return numericIdentity("tmdb_id", rest);
+		if (param === KITSU_ID_PARAM) return numericIdentity(KITSU_ID_PARAM, rest);
+		if (ANIME_ID_PARAMS.has(param)) return numericIdentity(param, rest);
 		if (/^\d+$/.test(rest)) return { param: "tmdb_id", value: rest };
 		return null;
 	}
@@ -384,9 +428,115 @@
 			add("tvdb_id", meta.tvdb_id);
 			add("tmdb_id", meta.tmdb_id != null ? meta.tmdb_id : meta.moviedb_id);
 			add("imdb_id", meta.imdb_id);
+			// Anime catalogs that are not Kitsu-keyed put the id behind a bare field.
+			add("anilist_id", meta.anilist_id);
+			add("mal_id", meta.mal_id);
+			add("anidb_id", meta.anidb_id);
 		}
 
 		return identities;
+	}
+
+	// One request per anime, kept for the life of the page: the plugin re-checks playback
+	// and rebuilds its identities on every episode, and Kitsu rate-limits. A failed lookup
+	// is not cached, so a blip is retried on the next episode.
+	const KITSU_CACHE_LIMIT = 50;
+	const kitsuIdentityCache = new Map();
+	// A pending request must not hold the playback check open: its caller keeps
+	// `_checkingPlayback` set until it returns, so one stalled lookup would stop every
+	// later check -- for every title -- until the page reloads. Kitsu answers this
+	// endpoint well inside a second, so a lookup that outlives this is a failure.
+	const KITSU_TIMEOUT_MS = 12000;
+
+	async function kitsuAnimeIdentities(kitsuId) {
+		const cached = kitsuIdentityCache.get(kitsuId);
+		if (cached) return cached;
+
+		const identities = [];
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), KITSU_TIMEOUT_MS);
+		try {
+			const res = await fetch(`${KITSU_API}/anime/${encodeURIComponent(kitsuId)}/mappings?page[limit]=20`, {
+				headers: { Accept: "application/vnd.api+json" },
+				signal: controller.signal
+			});
+			if (!res.ok) {
+				console.warn(`[TheIntroDB] Kitsu mapping lookup for kitsu:${kitsuId} failed: ${res.status}`);
+				return identities;
+			}
+
+			const body = await res.json();
+			const byParam = new Map();
+			for (const mapping of (body && Array.isArray(body.data) ? body.data : [])) {
+				const attributes = mapping && mapping.attributes;
+				if (!attributes) continue;
+				const param = KITSU_ANIME_SITES[String(attributes.externalSite || "").toLowerCase()];
+				const identity = param ? numericIdentity(param, attributes.externalId) : null;
+				if (identity) byParam.set(param, identity);
+			}
+
+			for (const param of KITSU_ANIME_ORDER) {
+				const identity = byParam.get(param);
+				if (identity) identities.push(identity);
+			}
+
+			if (identities.length === 0) {
+				console.log(`[TheIntroDB] Kitsu entry ${kitsuId} has no AniList, AniDB or MAL mapping`);
+				return identities;
+			}
+
+			// Bounded so a long session cannot grow it without end: the oldest entry goes.
+			if (kitsuIdentityCache.size >= KITSU_CACHE_LIMIT) kitsuIdentityCache.delete(kitsuIdentityCache.keys().next().value);
+			kitsuIdentityCache.set(kitsuId, identities);
+			console.log(`[TheIntroDB] Kitsu entry ${kitsuId} maps to ${identities.map((identity) => `${identity.param}=${identity.value}`).join(", ")}`);
+		} catch (err) {
+			const reason = err && err.name === "AbortError" ? `no answer in ${KITSU_TIMEOUT_MS / 1000}s` : err;
+			console.warn(`[TheIntroDB] Kitsu mapping lookup for kitsu:${kitsuId} failed:`, reason);
+			return [];
+		} finally {
+			clearTimeout(timer);
+		}
+
+		return identities;
+	}
+
+	// An anime id addresses one episode of one entry, so what it cannot express is a
+	// missing episode (a film, which resolves through TMDB with neither season nor
+	// episode) — and episode 0, which the API answers as a 400, so asking is pointless.
+	function animeAddressable(target) {
+		if (!target) return false;
+		if (!target.isTvShow) return true;
+		return target.episode != null && Number(target.episode) >= 1;
+	}
+
+	// Kitsu ids are not an /v4 id space, so each one is replaced here by the anime ids
+	// Kitsu maps it to. Everything else passes through untouched and in its original
+	// order, so the identity the app navigated to is still the first one tried.
+	async function expandAnimeIdentities(identities, target) {
+		const addressable = animeAddressable(target);
+		const expanded = [];
+		const seen = new Set();
+		const push = (identity) => {
+			const key = identity.param + ":" + identity.value;
+			if (seen.has(key)) return;
+			seen.add(key);
+			expanded.push(identity);
+		};
+
+		for (const identity of identities) {
+			const needsAnimeId = identity.param === KITSU_ID_PARAM || ANIME_ID_PARAMS.has(identity.param);
+			if (needsAnimeId && !addressable) {
+				console.log(`[TheIntroDB] Skipping ${identity.param}=${identity.value}: the API cannot address episode ${target && target.episode} of an anime entry`);
+				continue;
+			}
+			if (identity.param !== KITSU_ID_PARAM) {
+				push(identity);
+				continue;
+			}
+			for (const mapped of await kitsuAnimeIdentities(identity.value)) push(mapped);
+		}
+
+		return expanded;
 	}
 
 	// "metaId:season:episode" for an episode, "metaId" for a movie. The meta id can
@@ -1040,7 +1190,22 @@
 			}
 
 			const target = parseEpisodeTarget(episodeId);
-			const identities = this.mediaIdentities && this.mediaIdentities.length ? this.mediaIdentities : collectMediaIdentities({ id: target.metaId });
+			const discovered = this.mediaIdentities && this.mediaIdentities.length ? this.mediaIdentities : collectMediaIdentities({ id: target.metaId });
+			// The expansion is a round trip to Kitsu, and the playback checks that would notice
+			// a title change are blocked while this runs -- so the page itself has to witness
+			// it: the route and the element's source, as the check that got us here saw them.
+			// A source that is still loading reads as null, so an empty reading on either side
+			// is not a change.
+			const urlBefore = this._lastSeenUrl;
+			const sourceBefore = this.getVideoSource(video);
+			const identities = await expandAnimeIdentities(discovered, target);
+			const sourceAfter = this.getVideoSource(video);
+			const navigated = Boolean(urlBefore && window.location.href !== urlBefore) ||
+				Boolean(sourceBefore && sourceBefore !== sourceAfter);
+			if (navigated) {
+				console.log(`[TheIntroDB] Dropping ${episodeId} identities: playback moved on during the lookup`);
+				return null;
+			}
 			const durationMs = getVideoDurationMs(video);
 			this._lastFetchedDurationMs = durationMs;
 			if (identities.length === 0) {
@@ -1073,7 +1238,9 @@
 					queryParams.set(identity.param, identity.value);
 
 					if (target.isTvShow) {
-						queryParams.set("season", target.season);
+						// `episode` is the only episode address an anime id accepts: the mapping
+						// resolves to TVDB official order, so `season` is refused beside one.
+						if (!ANIME_ID_PARAMS.has(identity.param)) queryParams.set("season", target.season);
 						queryParams.set("episode", target.episode);
 					}
 
@@ -1115,7 +1282,18 @@
 					}
 
 					if (res.status === 204 || res.status === 404) {
-						console.log(`[TheIntroDB] No skip data for ${episodeId} via ${identity.param} (${res.status})`);
+						const code = await responseCode(res);
+						// An anime id answers with a reason rather than a plain 404: roughly 3 in
+						// 10 mapped episodes are `anime_mapping_default_only`, so which code came
+						// back is the difference between "the mapping has no such placement" and
+						// "nobody has timed this episode".
+						console.log(`[TheIntroDB] No skip data for ${episodeId} via ${identity.param} (${res.status}${code ? " " + code : ""})`);
+						// `anime_not_mapped` is the only miss another id space can answer: it says
+						// this one id is absent from the mapping, while every other answer describes
+						// the entry itself (no such episode, combined, nobody has timed it, or an
+						// empty 204). The remaining anime ids name the same TVDB row, so asking them
+						// again would only spend two more requests on the same empty answer.
+						if (ANIME_ID_PARAMS.has(identity.param) && code !== "anime_not_mapped") return "stop";
 						return "next";
 					}
 
@@ -1137,11 +1315,23 @@
 					}
 
 					if (!res.ok) {
-						console.warn(`[TheIntroDB] Unexpected response for ${episodeId} (${identity.param}): ${res.status}`);
+						const code = await responseCode(res);
+						console.warn(`[TheIntroDB] Unexpected response for ${episodeId} (${identity.param}): ${res.status}${code ? " " + code : ""}`);
+						// A refused anime address is the entry's own verdict too (409
+						// `anime_episode_combined` / `anime_id_ambiguous`, 400 out-of-range), and
+						// the other anime ids resolve to the same entry, so do not spend them.
+						if (ANIME_ID_PARAMS.has(identity.param)) return "stop";
 						return "next";
 					}
 
-					this.applyMediaResponse(await res.json(), episodeId);
+					const body = await res.json();
+					if (ANIME_ID_PARAMS.has(identity.param) && body && body.tvdb_id != null) {
+						// The body reports the TVDB row the anime id resolved to, and it is often
+						// not the catalog's own numbering — say it, because that is the record the
+						// timings describe.
+						console.log(`[TheIntroDB] ${identity.param}=${identity.value} resolved to tvdb_id=${body.tvdb_id}${body.season != null ? ` S${body.season}E${body.episode}` : ""}`);
+					}
+					this.applyMediaResponse(body, episodeId);
 					return "loaded";
 				} catch (err) {
 					console.error(`[TheIntroDB] Error fetching media for ${episodeId} (${identity.param}):`, err);

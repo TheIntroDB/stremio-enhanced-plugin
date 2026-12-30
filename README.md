@@ -34,6 +34,29 @@ Adds skip intro, recap, credits, and preview segment buttons to stremio enhanced
 
 ---
 
+## Anime
+
+Anime catalogs in Stremio identify a title by its [Kitsu](https://kitsu.io) id (`kitsu:46474`), which
+is not an id space TheIntroDB resolves. The plugin asks Kitsu for that entry's own mappings to
+MyAnimeList, AniList and AniDB, and then looks the episode up with that id — so a **Kitsu-keyed
+catalog** (e.g. [Anime Kitsu](https://stremio-addons.com/anime-kitsu.html)) gets segments like any
+other series.
+
+* Pick the **Kitsu metaitem** in Stremio's anime catalogs when you watch anime. An IMDb metaitem for
+  a series is still looked up by its IMDb id, exactly as before.
+* The episode number is the catalog's own episode (`S1E5` is episode 5 of that entry). An anime id
+  addresses one episode of one entry, so the plugin never sends a season, and an anime **film** is
+  looked up without an episode.
+* Where the API cannot state a category — an episode the mapping places nowhere, or one it says is
+  combined with another — there is no skip button rather than a guess.
+* One Kitsu request per anime per reload (its mappings are cached); a lookup that fails is retried on
+  the next episode.
+
+This needs an API that accepts anime ids (`/v4`, 4.1.0 or later). Against an older API the anime
+lookup finds nothing, and IMDb- or TVDB-keyed titles keep working.
+
+---
+
 ## Contrubution:
 Pull requests are welcome! For major changes, please open an issue first to discuss what you would like to change.
 
